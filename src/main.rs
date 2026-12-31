@@ -170,16 +170,6 @@ impl Bot<'_> {
         if let Some(d) = self.dig.take() { let _ = self.dig_packet(1, d.pos); }
     }
 
-    fn sync(&mut self) -> io::Result<()> {
-        if !self.stats.enabled { return Ok(()); }
-        self.stats.sync();
-        // chỉ gửi chat sau khi đã qua bước đăng nhập
-        let tpl = self.cfg.s("/stats/chatReport", "").to_string();
-        if !tpl.is_empty() && matches!(self.step, Step::Arrive | Step::Mining) {
-            self.chat(&tpl.replace("{report}", &self.stats.report()))?;
-        }
-        Ok(())
-    }
 
     // ----- gói tin -----
     fn packet(&mut self, buf: &[u8]) -> io::Result<()> {

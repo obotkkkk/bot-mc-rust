@@ -96,7 +96,7 @@ impl Stats {
     pub fn money(&self) -> f64 {
         ITEMS.iter().map(|i| self.items.get(i.0).and_then(Value::as_u64).unwrap_or(0) as f64 * i.2 / i.1).sum()
     }
-    pub fn report(&self) -> String { format!("{}block|{}$", self.total(), short(self.money())) }
+    pub fn report(&self) -> String { format!("{} item|{}$", self.total(), short(self.money())) }
 
     pub fn save(&self) {
         let data = json!({
