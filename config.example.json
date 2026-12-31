@@ -1,0 +1,14 @@
+{
+  "host": "127.0.0.1", "port": 25565, "username": "jokhehe", "password": "doi-mat-khau",
+  "autoReconnect": true,
+  "stats": {
+    "enabled": true, "apiBaseUrl": "http://192.168.1.7/update", "syncIntervalMs": 300000,
+    "saveFile": "mined_stats.json", "chatReport": "", "dropMultiplier": {}
+  },
+  "autoMine": {
+    "enabled": true, "holdDig": true, "maxTargets": 4, "behindMode": "always", "behindScanDepth": 4,
+    "standPos": { "x": 3, "y": 64, "z": 5 },
+    "targetBlock": { "x": 1, "y": 64, "z": 5 },
+    "extraTargets": [ { "x": 1, "y": 65, "z": 5 } ]
+  }
+}
