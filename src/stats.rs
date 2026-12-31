@@ -1,5 +1,5 @@
 //! Đọc /kho, chuẩn hoá tên, quy đổi tiền, lưu file và gọi API.
-use crate::{connect, log, now_ms, Cfg};
+use crate::{connect, hud_draw, log, now_ms, Cfg};
 use crate::proto::err;
 use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
@@ -96,7 +96,22 @@ impl Stats {
     pub fn money(&self) -> f64 {
         ITEMS.iter().map(|i| self.items.get(i.0).and_then(Value::as_u64).unwrap_or(0) as f64 * i.2 / i.1).sum()
     }
-    pub fn report(&self) -> String { format!("{} item|{}$", self.total(), short(self.money())) }
+    pub fn report(&self) -> String { format!("{}item|{}$", self.total(), short(self.money())) }
+
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = self.items.iter()
+            .filter_map(|(k, v)| {
+                let n = v.as_u64().unwrap_or(0);
+                (n > 0).then(|| format!("{}x{}item", k.replace('_', " "), n))
+            })
+            .collect();
+        parts.sort();
+        if parts.is_empty() {
+            format!("chua co item | {}", self.report())
+        } else {
+            format!("{} | {}", parts.join(" | "), self.report())
+        }
+    }
 
     pub fn save(&self) {
         let data = json!({
@@ -122,13 +137,15 @@ impl Stats {
         if n == 0 || key.is_empty() { return false; }
         let mul = self.multiplier.get(&key).and_then(Value::as_f64).unwrap_or(1.0).max(0.0);
         add(&mut self.items, key, (n as f64 * mul).round() as u64);
+        hud_draw(&self.summary());
         true
     }
 
-    /// Lưu + gọi API (chạy nền)
+    /// Lưu + gọi API (chạy nền) — không gửi chat lên server
     pub fn sync(&self) {
         if !self.enabled { return; }
         self.save();
+        hud_draw(&self.summary());
         if self.api.is_empty() { return; }
         let q: String = self.report().bytes().map(|b| {
             if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }
@@ -171,7 +188,7 @@ mod tests {
         assert!(s.parse("+ 4 Thạch Anh | /kho"));
         assert!(!s.parse("<ai do> + 4 Thạch Anh | /kho"));
         assert_eq!(s.items["diamond"], 9);
-        assert_eq!(s.report(), "95block|67$");
+        assert_eq!(s.report(), "95item|67$");
         assert_eq!(key_of("Ngọc Lục Bảo"), "emerald");
         assert_eq!(short(1.5), "1.5");
     }

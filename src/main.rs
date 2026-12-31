@@ -5,19 +5,71 @@ mod world;
 use stats::Stats;
 use proto::{err, recv, send, Nbt, R, W};
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use world::{block_info, Block, World};
 
 enum Ev { Packet(Vec<u8>), Line(String), Closed(String) }
 
+static HUD_READY: AtomicBool = AtomicBool::new(false);
+
 fn ms(n: u64) -> Duration { Duration::from_millis(n) }
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+fn term_size() -> (usize, usize) {
+    let rows = std::env::var("LINES").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
+    let cols = std::env::var("COLUMNS").ok().and_then(|s| s.parse().ok()).unwrap_or(80);
+    (rows.max(4), cols.max(20))
+}
+
+fn hud_init() {
+    if !io::stdout().is_terminal() { return; }
+    let (rows, _) = term_size();
+    let mut o = io::stdout().lock();
+    let _ = write!(o, "\x1b[1;{}r\x1b[{};1H\x1b[2K\x1b[{};1H\x1b[2K> ", rows - 2, rows - 1, rows);
+    let _ = o.flush();
+    HUD_READY.store(true, Ordering::SeqCst);
+}
+
+fn hud_draw(summary: &str) {
+    if !HUD_READY.load(Ordering::SeqCst) { return; }
+    let (rows, cols) = term_size();
+    let max_len = cols.saturating_sub(1);
+    let mut line: String = summary.chars().take(max_len).collect();
+    if summary.chars().count() > max_len && cols > 4 {
+        line = summary.chars().take(cols - 4).collect::<String>() + "...";
+    }
+    let mut o = io::stdout().lock();
+    let _ = write!(
+        o,
+        "\x1b7\x1b[{};1H\x1b[2K\x1b[36m{line}\x1b[0m\x1b[{};1H\x1b[2K> \x1b8",
+        rows - 1,
+        rows
+    );
+    let _ = o.flush();
+}
+
+fn hud_restore() {
+    if !HUD_READY.load(Ordering::SeqCst) { return; }
+    let (rows, _) = term_size();
+    let mut o = io::stdout().lock();
+    let _ = write!(o, "\x1b[r\x1b[{};1H\n", rows);
+    let _ = o.flush();
+    HUD_READY.store(false, Ordering::SeqCst);
+}
+
 fn log(m: &str) {
     let mut o = io::stdout().lock();
-    let _ = writeln!(o, "{m}");
+    if HUD_READY.load(Ordering::SeqCst) {
+        let (rows, _) = term_size();
+        let _ = write!(o, "\x1b7\x1b[{};1H\n{m}\x1b8", rows - 2);
+        let _ = o.flush();
+    } else {
+        let _ = writeln!(o, "{m}");
+    }
 }
 
 // ---------- config ----------
@@ -170,6 +222,11 @@ impl Bot<'_> {
         if let Some(d) = self.dig.take() { let _ = self.dig_packet(1, d.pos); }
     }
 
+    fn sync(&mut self) -> io::Result<()> {
+        if !self.stats.enabled { return Ok(()); }
+        self.stats.sync();
+        Ok(())
+    }
 
     // ----- gói tin -----
     fn packet(&mut self, buf: &[u8]) -> io::Result<()> {
@@ -355,7 +412,6 @@ impl Bot<'_> {
             let (mut x, mut z) = (sg(d[0]), sg(d[2]));
             if ax > az * 2.0 { z = 0.0 } else if az > ax * 2.0 { x = 0.0 }
             d = [if x == 0.0 { -1.0 } else { x }, 0.0, z];
-            // giữ đúng hành vi bản JS: (sx || -1, 0, sz)
         }
         let primary = self.world.get(t).map(|s| block_info(s).name);
         let same = self.cfg.b("/autoMine/sameTypeOnly", false);
@@ -458,7 +514,7 @@ impl Bot<'_> {
             if now >= done {
                 self.dig = None;
                 self.dig_packet(2, p)?;
-                self.world.set(p, 0); // server sẽ gửi lại block nếu từ chối
+                self.world.set(p, 0);
                 self.at = if hold { now } else { now + ms(self.cfg.u("/autoMine/swingIntervalMs", 250)) };
             } else if self.mineable(p).is_none() {
                 self.cancel_dig();
@@ -594,6 +650,10 @@ impl Bot<'_> {
         match line.trim() {
             "" => {}
             ".quit" | ".exit" => return Ok(true),
+            ".help" => {
+                log("[HELP] .mine | .stopmine | .stats | .sync | .rescan | .behind <off|fallback|always> | .help | .exit");
+                hud_draw(&self.stats.summary());
+            }
             ".mine" => self.begin_mining(),
             ".stopmine" => { self.step = Step::Idle; self.cancel_dig(); log("[MINE] Đã dừng đào."); }
             ".stats" => log(&format!("[STATS] {} | {}", self.stats.report(), Value::Object(self.stats.items.clone()))),
@@ -641,7 +701,6 @@ fn session(cfg: &mut Cfg, stats: &mut Stats, rx: &Receiver<Ev>, tx: &SyncSender<
 
     let mut rd = io::BufReader::with_capacity(4096, net.try_clone()?);
     let t = tx.clone();
-    // Ev::Closed/Packet của phiên cũ không lẫn sang: thread cũ luôn kết thúc bằng Closed
     std::thread::Builder::new().stack_size(128 * 1024).spawn(move || loop {
         match recv(&mut rd, threshold) {
             Ok(p) => if t.send(Ev::Packet(p)).is_err() { break },
@@ -673,7 +732,6 @@ fn session(cfg: &mut Cfg, stats: &mut Stats, rx: &Receiver<Ev>, tx: &SyncSender<
         }
     };
     bot.cancel_dig();
-    // đóng socket, rồi hút sạch kênh cho tới khi reader báo Closed
     let _ = bot.net.shutdown(std::net::Shutdown::Both);
     if !matches!(result, Ok(true)) {
         while let Ok(ev) = rx.recv() { if matches!(ev, Ev::Closed(_)) { break; } }
@@ -689,6 +747,9 @@ fn main() {
         Err(e) => { eprintln!("Không đọc được {path}: {e}"); std::process::exit(1) }
     };
     let mut stats = Stats::new(&cfg);
+    hud_init();
+    hud_draw(&stats.summary());
+
     let (tx, rx) = sync_channel(32);
     let t = tx.clone();
     let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
@@ -710,4 +771,5 @@ fn main() {
         std::thread::sleep(ms(wait));
     }
     stats.save();
+    hud_restore();
 }
