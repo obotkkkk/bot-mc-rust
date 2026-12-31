@@ -107,9 +107,9 @@ impl Stats {
             .collect();
         parts.sort();
         if parts.is_empty() {
-            format!("chua co item | {}", self.report())
+            "chua co item".into()
         } else {
-            format!("{} | {}", parts.join(" | "), self.report())
+            parts.join(" | ")
         }
     }
 
